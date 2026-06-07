@@ -145,25 +145,44 @@ struct SettingsView: View {
         } else {
             bannerRow(icon: "exclamationmark.shield", tint: .orange,
                       title: "アクセシビリティ権限が必要です",
-                      subtitle: "テキスト挿入を有効にするには権限を付与してください") {
-                Button("設定を開く") { promptAccessibility() }
+                      subtitle: "システム設定を開いて VoiceIn.app をドラッグして追加してください") {
+                HStack(spacing: 8) {
+                    Button {
+                        NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+                    } label: {
+                        Label("アプリを表示", systemImage: "arrow.right.circle")
+                    }
+                    .buttonStyle(.bordered)
                     .controlSize(.small)
+
+                    Button {
+                        NSWorkspace.shared.open(
+                            URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
+                        )
+                    } label: {
+                        Label("システム設定を開く", systemImage: "gear")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
             }
         }
     }
 
     private func bannerRow(
         icon: String, tint: Color, title: String, subtitle: String,
-        @ViewBuilder trailing: () -> some View = { EmptyView() }
+        @ViewBuilder footer: () -> some View = { EmptyView() }
     ) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: icon).foregroundStyle(tint)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.caption.bold())
-                Text(subtitle).font(.caption2).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Image(systemName: icon).foregroundStyle(tint)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.caption.bold())
+                    Text(subtitle).font(.caption2).foregroundStyle(.secondary)
+                }
+                Spacer()
             }
-            Spacer()
-            trailing()
+            footer()
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
