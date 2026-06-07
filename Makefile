@@ -14,6 +14,8 @@ deploy: build
 	cp -r $(APP_BUNDLE) $(INSTALL_PATH)
 	@echo "Installed to $(INSTALL_PATH)"
 	tccutil reset Accessibility $(BUNDLE_ID)
+	-pkill -x $(APP_NAME)
+	sleep 1
 	open $(INSTALL_PATH)
 
 clean:
