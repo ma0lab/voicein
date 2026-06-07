@@ -19,4 +19,7 @@ cp "$BUILD_DIR/VoiceIn" "$APP_DIR/Contents/MacOS/VoiceIn"
 cp "$ROOT/Resources/Info.plist" "$APP_DIR/Contents/Info.plist"
 chmod +x "$APP_DIR/Contents/MacOS/VoiceIn"
 
+echo "→ Signing (ad-hoc)..."
+codesign --force --deep --sign - "$APP_DIR"
+
 echo "✓ Built: $APP_DIR"

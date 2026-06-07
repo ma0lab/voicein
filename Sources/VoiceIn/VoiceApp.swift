@@ -1,5 +1,11 @@
 import SwiftUI
 import AppKit
+import ApplicationServices
+
+func promptAccessibility() {
+    // "AXTrustedCheckOptionPrompt" — use string literal to avoid concurrency-unsafe global
+    AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+}
 
 @main
 struct VoiceApp: App {
@@ -46,9 +52,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         log.info("VoiceIn launched")
+        requestAccessibilityIfNeeded()
         if AppState.shared.voiceInputEnabled {
             VoiceInputCoordinator.shared.start()
         }
+    }
+
+    private func requestAccessibilityIfNeeded() {
+        guard !AXIsProcessTrusted() else { return }
+        log.info("Accessibility not granted — prompting")
+        promptAccessibility()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
