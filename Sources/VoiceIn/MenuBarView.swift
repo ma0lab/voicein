@@ -7,7 +7,6 @@ struct MenuBarView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            // ステータス
             HStack(spacing: 8) {
                 Image(systemName: statusIcon)
                     .foregroundStyle(statusColor)
@@ -21,7 +20,6 @@ struct MenuBarView: View {
 
             Divider()
 
-            // 有効/無効トグル
             Toggle(isOn: Binding(
                 get: { state.voiceInputEnabled },
                 set: { state.setVoiceInputEnabled($0) }
@@ -34,7 +32,6 @@ struct MenuBarView: View {
 
             Divider()
 
-            // 設定
             Button {
                 openWindow(id: "settings")
                 NSApp.activate(ignoringOtherApps: true)
@@ -47,32 +44,6 @@ struct MenuBarView: View {
 
             Divider()
 
-            // 最近の入力履歴（最新3件）
-            if !state.voiceHistory.isEmpty {
-                Text("最近の入力")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 12)
-                    .padding(.top, 6)
-
-                ForEach(state.voiceHistory.prefix(3), id: \.self) { entry in
-                    Button {
-                        VoiceOverlayWindowController.shared.pasteText(entry)
-                    } label: {
-                        Text(entry)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 3)
-                }
-
-                Divider()
-            }
-
-            // 終了
             Button {
                 NSApp.terminate(nil)
             } label: {
