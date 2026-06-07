@@ -15,6 +15,12 @@ final class VoiceInputService: ObservableObject {
     var fillerWords: [String] = []
     var correctionEnabled = true
     var vocabulary: [VocabularyEntry] = []
+    var handsFreeEnabled = false
+    var handsFreeSilenceTimeout: TimeInterval = 1.5
+
+    private var silenceTicks = 0
+    private var hasSpokeYet = false
+    private static let handsFreeSilenceThreshold: Float = 0.15
 
     private let log = AppLog.voice
     private var audioRecorder: AVAudioRecorder?
@@ -64,6 +70,8 @@ final class VoiceInputService: ObservableObject {
             audioRecorder = recorder
             isRecording = true
             recordingStartTime = Date()
+            silenceTicks = 0
+            hasSpokeYet = false
             log.debug("startRecording: OK")
             let timer = Timer(timeInterval: 0.15, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.updateAudioLevel() }
@@ -120,6 +128,8 @@ final class VoiceInputService: ObservableObject {
             isRecording = false
             audioLevel = 0
             recordingStartTime = nil
+            silenceTicks = 0
+            hasSpokeYet = false
             if let url = recordingURL {
                 try? FileManager.default.removeItem(at: url)
                 recordingURL = nil
@@ -135,7 +145,23 @@ final class VoiceInputService: ObservableObject {
     private func updateAudioLevel() {
         audioRecorder?.updateMeters()
         let db = audioRecorder?.averagePower(forChannel: 0) ?? -160
-        audioLevel = max(0, min(1, (db + 50) / 50))
+        let level = max(0, min(1, (db + 50) / 50))
+        if level != audioLevel { audioLevel = level }
+
+        if handsFreeEnabled && isRecording {
+            if level > Self.handsFreeSilenceThreshold {
+                hasSpokeYet = true
+                silenceTicks = 0
+            } else if hasSpokeYet {
+                silenceTicks += 1
+                let elapsed = TimeInterval(silenceTicks) * 0.15
+                if elapsed >= handsFreeSilenceTimeout {
+                    hasSpokeYet = false
+                    silenceTicks = 0
+                    Task { await self.stopRecording() }
+                }
+            }
+        }
     }
 
     // Runs off MainActor (called via Task.detached). Reads PCM16 16kHz mono WAV,

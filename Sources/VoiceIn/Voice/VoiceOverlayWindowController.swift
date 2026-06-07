@@ -74,11 +74,18 @@ final class VoiceOverlayWindowController {
             .sink { [weak self] text in
                 guard let self else { return }
                 if let text {
-                    displayState.pendingText = text
-                    displayState.editingText = text
-                    startKeyMonitor()
-                    hideIndicatorImmediate()
-                    showConfirmPanel()
+                    if AppState.shared.voiceInstantInsertEnabled {
+                        self.service?.pendingText = nil
+                        stopKeyMonitor()
+                        hideIndicatorImmediate()
+                        directInsert(text)
+                    } else {
+                        displayState.pendingText = text
+                        displayState.editingText = text
+                        startKeyMonitor()
+                        hideIndicatorImmediate()
+                        showConfirmPanel()
+                    }
                 } else {
                     displayState.pendingText = nil
                     stopKeyMonitor()
@@ -113,6 +120,17 @@ final class VoiceOverlayWindowController {
 
     func pasteText(_ text: String) {
         let targetApp = NSWorkspace.shared.frontmostApplication
+        _ = targetApp?.activate(options: .activateIgnoringOtherApps)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+            insertText(text)
+        }
+    }
+
+    private func directInsert(_ text: String) {
+        let targetApp = pendingConfirmApp
+        pendingConfirmApp = nil
+        guard !text.isEmpty else { return }
+        AppState.shared.appendVoiceHistory(text)
         _ = targetApp?.activate(options: .activateIgnoringOtherApps)
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
             insertText(text)

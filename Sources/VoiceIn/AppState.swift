@@ -12,6 +12,10 @@ final class AppState: ObservableObject {
     @Published var fillerWords: [String]
     @Published var correctionEnabled: Bool
     @Published var voiceVocabulary: [VocabularyEntry]
+    @Published var voiceHandsFreeEnabled: Bool
+    @Published var handsFreeSilenceTimeout: Double
+    @Published var voiceInstantInsertEnabled: Bool
+    @Published var appVocabularyProfiles: [AppVocabularyProfile]
     @Published private(set) var voiceHistory: [String] = []
 
     private enum Keys {
@@ -22,6 +26,10 @@ final class AppState: ObservableObject {
         static let fillerWords        = "fillerWords"
         static let correctionEnabled  = "correctionEnabled"
         static let voiceVocabulary    = "voiceVocabulary"
+        static let voiceHandsFreeEnabled     = "voiceHandsFreeEnabled"
+        static let handsFreeSilenceTimeout   = "handsFreeSilenceTimeout"
+        static let voiceInstantInsertEnabled = "voiceInstantInsertEnabled"
+        static let appVocabularyProfiles     = "appVocabularyProfiles"
     }
 
     static let defaultFillerWords = [
@@ -49,6 +57,17 @@ final class AppState: ObservableObject {
             self.voiceVocabulary = entries
         } else {
             self.voiceVocabulary = []
+        }
+
+        self.voiceHandsFreeEnabled     = UserDefaults.standard.object(forKey: Keys.voiceHandsFreeEnabled) as? Bool ?? false
+        self.handsFreeSilenceTimeout   = UserDefaults.standard.object(forKey: Keys.handsFreeSilenceTimeout) as? Double ?? 1.5
+        self.voiceInstantInsertEnabled = UserDefaults.standard.object(forKey: Keys.voiceInstantInsertEnabled) as? Bool ?? false
+
+        if let data = UserDefaults.standard.data(forKey: Keys.appVocabularyProfiles),
+           let profiles = try? JSONDecoder().decode([AppVocabularyProfile].self, from: data) {
+            self.appVocabularyProfiles = profiles
+        } else {
+            self.appVocabularyProfiles = []
         }
     }
 
@@ -105,6 +124,32 @@ final class AppState: ObservableObject {
         voiceVocabulary = entries
         if let data = try? JSONEncoder().encode(entries) {
             UserDefaults.standard.set(data, forKey: Keys.voiceVocabulary)
+        }
+        VoiceInputCoordinator.shared.syncSettings()
+    }
+
+    func setVoiceHandsFreeEnabled(_ value: Bool) {
+        voiceHandsFreeEnabled = value
+        UserDefaults.standard.set(value, forKey: Keys.voiceHandsFreeEnabled)
+        VoiceInputCoordinator.shared.syncSettings()
+    }
+
+    func setHandsFreeSilenceTimeout(_ value: Double) {
+        handsFreeSilenceTimeout = value
+        UserDefaults.standard.set(value, forKey: Keys.handsFreeSilenceTimeout)
+        VoiceInputCoordinator.shared.syncSettings()
+    }
+
+    func setVoiceInstantInsertEnabled(_ value: Bool) {
+        voiceInstantInsertEnabled = value
+        UserDefaults.standard.set(value, forKey: Keys.voiceInstantInsertEnabled)
+        VoiceInputCoordinator.shared.syncSettings()
+    }
+
+    func setAppVocabularyProfiles(_ profiles: [AppVocabularyProfile]) {
+        appVocabularyProfiles = profiles
+        if let data = try? JSONEncoder().encode(profiles) {
+            UserDefaults.standard.set(data, forKey: Keys.appVocabularyProfiles)
         }
         VoiceInputCoordinator.shared.syncSettings()
     }

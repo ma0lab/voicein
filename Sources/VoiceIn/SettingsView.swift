@@ -115,6 +115,8 @@ struct SettingsView: View {
     @State private var isEditingFillers = false
     @State private var isAXTrusted = AXIsProcessTrusted()
     private let axTimer = Timer.publish(every: 1.5, on: .main, in: .common).autoconnect()
+    @State private var showingAddProfile = false
+    @State private var editingProfile: AppVocabularyProfile? = nil
 
     var body: some View {
         TabView {
@@ -228,6 +230,29 @@ struct SettingsView: View {
                     get: { state.correctionEnabled },
                     set: { state.setCorrectionEnabled($0) }
                 ))
+
+                Toggle("ハンズフリーモード", isOn: Binding(
+                    get: { state.voiceHandsFreeEnabled },
+                    set: { state.setVoiceHandsFreeEnabled($0) }
+                ))
+
+                if state.voiceHandsFreeEnabled {
+                    HStack {
+                        Text("無音停止まで")
+                        Slider(value: Binding(
+                            get: { state.handsFreeSilenceTimeout },
+                            set: { state.setHandsFreeSilenceTimeout($0) }
+                        ), in: 0.5...3.0, step: 0.1)
+                        Text(String(format: "%.1fs", state.handsFreeSilenceTimeout))
+                            .monospacedDigit()
+                            .frame(width: 40)
+                    }
+                }
+
+                Toggle("即時挿入（確認パネルをスキップ）", isOn: Binding(
+                    get: { state.voiceInstantInsertEnabled },
+                    set: { state.setVoiceInstantInsertEnabled($0) }
+                ))
             }
 
             Section("フィラー語") {
@@ -332,18 +357,19 @@ struct SettingsView: View {
     // MARK: - 語彙タブ
 
     private var vocabularyTab: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 0) {
             Text("whisper に渡すプロンプトトークンのリスト。固有名詞や認識精度を上げたい語を登録する。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                .padding([.horizontal, .top])
+                .padding(.bottom, 6)
 
             List {
                 ForEach(state.voiceVocabulary) { entry in
                     HStack {
                         Text(entry.word)
                         if !entry.reading.isEmpty {
-                            Text("(\(entry.reading))")
-                                .foregroundStyle(.secondary)
+                            Text("(\(entry.reading))").foregroundStyle(.secondary)
                         }
                         Spacer()
                     }
@@ -354,26 +380,70 @@ struct SettingsView: View {
                     state.setVoiceVocabulary(entries)
                 }
             }
-
-            Divider()
+            .frame(height: 120)
 
             HStack(spacing: 8) {
-                TextField("語", text: $newVocabWord)
-                    .frame(width: 140)
-                TextField("読み（省略可）", text: $newVocabReading)
-                    .frame(width: 140)
+                TextField("語", text: $newVocabWord).frame(width: 140)
+                TextField("読み（省略可）", text: $newVocabReading).frame(width: 140)
                 Button("追加") {
                     guard !newVocabWord.isEmpty else { return }
                     var entries = state.voiceVocabulary
                     entries.append(VocabularyEntry(word: newVocabWord, reading: newVocabReading))
                     state.setVoiceVocabulary(entries)
-                    newVocabWord = ""
-                    newVocabReading = ""
+                    newVocabWord = ""; newVocabReading = ""
                 }
                 .disabled(newVocabWord.isEmpty)
             }
+            .padding([.horizontal, .bottom])
+            .padding(.top, 8)
+
+            Divider()
+
+            HStack {
+                Text("アプリ別語彙")
+                    .font(.headline)
+                Spacer()
+                Button { showingAddProfile = true } label: {
+                    Label("追加", systemImage: "plus")
+                }
+                .buttonStyle(.borderless)
+            }
+            .padding(.horizontal)
+            .padding(.top, 8)
+
+            List {
+                ForEach(state.appVocabularyProfiles) { profile in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(profile.appName)
+                            Text("\(profile.vocabulary.count)語")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button { editingProfile = profile } label: {
+                            Image(systemName: "pencil")
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
+                .onDelete { indexSet in
+                    var profiles = state.appVocabularyProfiles
+                    profiles.remove(atOffsets: indexSet)
+                    state.setAppVocabularyProfiles(profiles)
+                }
+            }
         }
-        .padding()
+        .sheet(isPresented: $showingAddProfile) { AddProfileSheetView() }
+        .sheet(item: $editingProfile) { profile in
+            EditProfileSheetView(profile: profile) { updated in
+                var profiles = state.appVocabularyProfiles
+                if let idx = profiles.firstIndex(where: { $0.id == updated.id }) {
+                    profiles[idx] = updated
+                    state.setAppVocabularyProfiles(profiles)
+                }
+            }
+        }
     }
 
     // MARK: - 履歴タブ
@@ -419,5 +489,105 @@ struct SettingsView: View {
         if panel.runModal() == .OK, let url = panel.url {
             state.setWhisperModelPath(url.path)
         }
+    }
+}
+
+// MARK: - アプリ追加シート
+
+private struct AddProfileSheetView: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var apps: [(bundleID: String, name: String)] = []
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("アプリを選択").font(.headline)
+            List(apps, id: \.bundleID) { app in
+                Button {
+                    let existing = AppState.shared.appVocabularyProfiles
+                    if !existing.contains(where: { $0.bundleID == app.bundleID }) {
+                        var profiles = existing
+                        profiles.append(AppVocabularyProfile(bundleID: app.bundleID, appName: app.name, vocabulary: []))
+                        AppState.shared.setAppVocabularyProfiles(profiles)
+                    }
+                    dismiss()
+                } label: {
+                    Text(app.name).foregroundStyle(.primary)
+                }
+                .buttonStyle(.plain)
+            }
+            Button("キャンセル") { dismiss() }
+                .buttonStyle(.bordered)
+        }
+        .frame(width: 300, height: 320)
+        .padding()
+        .onAppear { loadApps() }
+    }
+
+    private func loadApps() {
+        apps = NSWorkspace.shared.runningApplications
+            .filter { $0.activationPolicy == .regular }
+            .compactMap { app -> (bundleID: String, name: String)? in
+                guard let bid = app.bundleIdentifier, let name = app.localizedName else { return nil }
+                return (bid, name)
+            }
+            .sorted { $0.name < $1.name }
+    }
+}
+
+// MARK: - プロファイル語彙編集シート
+
+private struct EditProfileSheetView: View {
+    let profile: AppVocabularyProfile
+    let onSave: (AppVocabularyProfile) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var vocabulary: [VocabularyEntry]
+    @State private var newWord = ""
+    @State private var newReading = ""
+
+    init(profile: AppVocabularyProfile, onSave: @escaping (AppVocabularyProfile) -> Void) {
+        self.profile = profile
+        self.onSave = onSave
+        _vocabulary = State(initialValue: profile.vocabulary)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("\(profile.appName) の語彙").font(.headline)
+            List {
+                ForEach(vocabulary) { entry in
+                    HStack {
+                        Text(entry.word)
+                        if !entry.reading.isEmpty {
+                            Text("(\(entry.reading))").foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                    }
+                }
+                .onDelete { vocabulary.remove(atOffsets: $0) }
+            }
+            HStack(spacing: 8) {
+                TextField("語", text: $newWord).frame(width: 140)
+                TextField("読み（省略可）", text: $newReading).frame(width: 140)
+                Button("追加") {
+                    guard !newWord.isEmpty else { return }
+                    vocabulary.append(VocabularyEntry(word: newWord, reading: newReading))
+                    newWord = ""; newReading = ""
+                }
+                .disabled(newWord.isEmpty)
+            }
+            HStack {
+                Spacer()
+                Button("キャンセル") { dismiss() }
+                Button("保存") {
+                    var updated = profile
+                    updated.vocabulary = vocabulary
+                    onSave(updated)
+                    dismiss()
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .frame(width: 400, height: 340)
+        .padding()
     }
 }

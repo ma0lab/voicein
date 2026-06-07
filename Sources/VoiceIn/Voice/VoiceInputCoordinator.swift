@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 
 @MainActor
 final class VoiceInputCoordinator {
@@ -8,6 +9,7 @@ final class VoiceInputCoordinator {
     private let pttMonitor = VoicePTTMonitor()
     private let log = AppLog.voice
     private var isRunning = false
+    private var appSwitchObserver: NSObjectProtocol?
 
     private init() {}
 
@@ -23,10 +25,16 @@ final class VoiceInputCoordinator {
             guard let self else { return }
             Task { await self.service.stopRecording() }
         }
+        pttMonitor.isRecordingProvider = { [weak self] in self?.service.isRecording ?? false }
         pttMonitor.start()
         if !state.whisperModelPath.isEmpty {
             Task { await WhisperServer.shared.start(modelPath: state.whisperModelPath) }
         }
+        appSwitchObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in MainActor.assumeIsolated { self?.updateVocabularyForActiveApp() } }
     }
 
     func stop() {
@@ -36,20 +44,34 @@ final class VoiceInputCoordinator {
         pttMonitor.stop()
         service.cancelIfActive()
         WhisperServer.shared.stop()
+        if let obs = appSwitchObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(obs)
+            appSwitchObserver = nil
+        }
     }
 
     func syncSettings() {
         let state = AppState.shared
         let prevModel = service.modelPath
-        service.modelPath             = state.whisperModelPath
-        service.fillerRemovalEnabled  = state.fillerRemovalEnabled
-        service.fillerWords           = state.fillerWords
-        service.correctionEnabled     = state.correctionEnabled
-        service.vocabulary             = state.voiceVocabulary
-        pttMonitor.triggerKey = VoiceTriggerKey(rawValue: state.voiceTriggerKeyRaw) ?? .rightCommand
-        log.debug("syncSettings: model=\(state.whisperModelPath.isEmpty ? "(none)" : "set") fillerRemoval=\(state.fillerRemovalEnabled) correction=\(state.correctionEnabled)")
+        service.modelPath                = state.whisperModelPath
+        service.fillerRemovalEnabled     = state.fillerRemovalEnabled
+        service.fillerWords              = state.fillerWords
+        service.correctionEnabled        = state.correctionEnabled
+        service.handsFreeEnabled         = state.voiceHandsFreeEnabled
+        service.handsFreeSilenceTimeout  = state.handsFreeSilenceTimeout
+        pttMonitor.triggerKey            = VoiceTriggerKey(rawValue: state.voiceTriggerKeyRaw) ?? .rightCommand
+        pttMonitor.handsFreeEnabled      = state.voiceHandsFreeEnabled
+        updateVocabularyForActiveApp()
+        log.debug("syncSettings: model=\(state.whisperModelPath.isEmpty ? "(none)" : "set") fillerRemoval=\(state.fillerRemovalEnabled) correction=\(state.correctionEnabled) handsFree=\(state.voiceHandsFreeEnabled)")
         if !state.whisperModelPath.isEmpty && state.whisperModelPath != prevModel {
             Task { await WhisperServer.shared.start(modelPath: state.whisperModelPath) }
         }
+    }
+
+    private func updateVocabularyForActiveApp() {
+        let bundleID = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? ""
+        let state = AppState.shared
+        let extra = state.appVocabularyProfiles.first { $0.bundleID == bundleID }?.vocabulary ?? []
+        service.vocabulary = state.voiceVocabulary + extra
     }
 }
