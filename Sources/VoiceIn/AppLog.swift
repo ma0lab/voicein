@@ -7,7 +7,7 @@ struct AppLog {
 
     init(_ category: String) {
         self.category = category
-        self.oslog = Logger(subsystem: "com.maolab.VoiceIn", category: category)
+        self.oslog = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.maolab.VoiceIn", category: category)
     }
 
     func debug(_ msg: @autoclosure () -> String) { emit(msg(), level: "D") }
