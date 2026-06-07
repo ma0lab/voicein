@@ -99,6 +99,12 @@ final class VoiceInputService: ObservableObject {
             try? FileManager.default.removeItem(at: url)
             return
         }
+        let hasVoice = await Task.detached(priority: .userInitiated) { Self.hasVoiceContent(url: url) }.value
+        guard hasVoice else {
+            log.debug("stopRecording: no sustained voice detected, skip")
+            try? FileManager.default.removeItem(at: url)
+            return
+        }
 
         await transcribe(audioURL: url)
     }
@@ -132,68 +138,73 @@ final class VoiceInputService: ObservableObject {
         audioLevel = max(0, min(1, (db + 50) / 50))
     }
 
+    // Runs off MainActor (called via Task.detached). Reads PCM16 16kHz mono WAV,
+    // looks for the longest consecutive run of 20ms frames above the RMS threshold.
+    // Transient pops produce runs of 2-3 frames; voiced speech produces 6+.
+    nonisolated private static func hasVoiceContent(url: URL) -> Bool {
+        guard let data = try? Data(contentsOf: url) else { return true }
+        let headerSize = 44
+        guard data.count > headerSize + 640 else { return true }
+
+        let pcm = data[headerSize...]
+        let frameLen = 320               // 20ms × 16kHz = 320 samples
+        let bytesPerFrame = frameLen * 2
+        let totalFrames = pcm.count / bytesPerFrame
+        let rmsThreshold: Float = 0.018  // ~-35dB
+        let requiredRun = 6              // 6 × 20ms = 120ms continuous voicing
+
+        var consecutive = 0
+        var maxRun = 0
+
+        for i in 0..<totalFrames {
+            var sumSq: Float = 0
+            let base = pcm.startIndex + i * bytesPerFrame
+            for j in 0..<frameLen {
+                let lo = pcm[base + j * 2]
+                let hi = pcm[base + j * 2 + 1]
+                let s = Int16(bitPattern: UInt16(lo) | (UInt16(hi) << 8))
+                sumSq += Float(s) * Float(s)
+            }
+            let rms = sqrt(sumSq / Float(frameLen)) / 32768.0
+            if rms > rmsThreshold {
+                consecutive += 1
+                if consecutive > maxRun { maxRun = consecutive }
+            } else {
+                consecutive = 0
+            }
+        }
+
+        return maxRun >= requiredRun
+    }
+
     private func transcribe(audioURL: URL) async {
         guard !modelPath.isEmpty else {
             log.error("transcribe: modelPath empty")
             return
         }
         isTranscribing = true
-        let modelName = modelPath.split(separator: "/").last.map(String.init) ?? ""
-        let binary = findWhisperBinary()
-        log.info("transcribe: start binary=\(binary) model=\(modelName)")
 
-        let model = modelPath
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: binary)
-        var args: [String] = [
-            "-m", model,
-            "-f", audioURL.path,
-            "-l", "ja",
-            "--no-timestamps",
-            "-nt",
-            "-t", "8",
-            "-bs", "1",
-            "-bo", "1",
-        ]
-        var promptTokens: [String] = correctionEnabled
-            ? VoiceCorrectionService.shared.vocabularyPrompt
-                .split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
-            : []
-        promptTokens += vocabulary.map { $0.promptToken }
-        let seen = NSMutableOrderedSet()
-        promptTokens.filter { !$0.isEmpty }.forEach { seen.add($0) }
-        let uniqueTokens = seen.array.compactMap { $0 as? String }
-        if !uniqueTokens.isEmpty {
-            args += ["--prompt", uniqueTokens.joined(separator: ", ")]
-            log.debug("transcribe: prompt tokens=\(uniqueTokens.joined(separator: ","))")
-        }
-        process.arguments = args
+        let prompt = buildPrompt()
+        let rawOut: String
 
-        let outPipe = Pipe()
-        let errPipe = Pipe()
-        process.standardOutput = outPipe
-        process.standardError = errPipe
-        self.whisperProcess = process
-
-        let (rawOut, rawErr) = await Task.detached(priority: .userInitiated) {
+        if WhisperServer.shared.isReady {
+            log.info("transcribe: via server")
             do {
-                try process.run()
-                process.waitUntilExit()
-                let out = String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
-                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                let err = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
-                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                return (out, err)
+                rawOut = try await WhisperServer.shared.transcribe(audioURL: audioURL, prompt: prompt.isEmpty ? nil : prompt)
             } catch {
-                return ("", error.localizedDescription)
+                log.error("transcribe: server error \(error.localizedDescription), falling back to CLI")
+                rawOut = await transcribeCLI(audioURL: audioURL, prompt: prompt)
             }
-        }.value
+        } else {
+            let modelName = modelPath.split(separator: "/").last.map(String.init) ?? ""
+            log.info("transcribe: via CLI model=\(modelName)")
+            rawOut = await transcribeCLI(audioURL: audioURL, prompt: prompt)
+        }
 
-        self.whisperProcess = nil
         log.info("transcribe: rawOut='\(rawOut)'")
-        if !rawErr.isEmpty { log.debug("transcribe: whisper stderr=\(rawErr.prefix(200))") }
         guard isTranscribing else {
             log.debug("transcribe: cancelled mid-flight")
+            try? FileManager.default.removeItem(at: audioURL)
             return
         }
 
@@ -213,6 +224,54 @@ final class VoiceInputService: ObservableObject {
         isTranscribing = false
     }
 
+    private func buildPrompt() -> String {
+        var tokens: [String] = correctionEnabled
+            ? VoiceCorrectionService.shared.vocabularyPrompt
+                .split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+            : []
+        tokens += vocabulary.map { $0.promptToken }
+        var seen = Set<String>()
+        let unique = tokens.filter { !$0.isEmpty && seen.insert($0).inserted }
+        if !unique.isEmpty { log.debug("transcribe: prompt tokens=\(unique.joined(separator: ","))") }
+        return unique.joined(separator: ", ")
+    }
+
+    private func transcribeCLI(audioURL: URL, prompt: String) async -> String {
+        var args: [String] = [
+            "-m", modelPath,
+            "-f", audioURL.path,
+            "-l", "ja",
+            "--no-timestamps",
+            "-nt",
+            "-t", "8",
+            "-bs", "3",
+        ]
+        if !prompt.isEmpty { args += ["--prompt", prompt] }
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: findWhisperBinary())
+        process.arguments = args
+        let outPipe = Pipe()
+        process.standardOutput = outPipe
+        // Redirect stderr to null: whisper-cli is chatty and an undrained Pipe can deadlock
+        process.standardError  = FileHandle.nullDevice
+        self.whisperProcess = process
+
+        let out = await Task.detached(priority: .userInitiated) {
+            do {
+                try process.run()
+                process.waitUntilExit()
+                return String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
+                    .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            } catch {
+                return ""
+            }
+        }.value
+
+        self.whisperProcess = nil
+        return out
+    }
+
     private func filterFillers(_ text: String) -> String {
         var result = text
         for word in fillerWords { result = result.replacingOccurrences(of: word, with: "") }
@@ -229,15 +288,7 @@ final class VoiceInputService: ObservableObject {
     }
 
     private func findWhisperBinary() -> String {
-        if let path = Bundle.main.path(forResource: "whisper-cli", ofType: nil),
-           FileManager.default.isExecutableFile(atPath: path) {
-            return path
-        }
-        for path in ["/opt/homebrew/bin/whisper-cli", "/usr/local/bin/whisper-cli",
-                     "/opt/homebrew/bin/whisper-cpp",  "/usr/local/bin/whisper-cpp"] {
-            if FileManager.default.fileExists(atPath: path) { return path }
-        }
-        return "/opt/homebrew/bin/whisper-cli"
+        WhisperBinary.resolve(names: ["whisper-cli", "whisper-cpp"], bundled: "whisper-cli")
     }
 
     private func showError(_ message: String) {

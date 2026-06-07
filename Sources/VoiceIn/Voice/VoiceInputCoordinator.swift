@@ -24,6 +24,9 @@ final class VoiceInputCoordinator {
             Task { await self.service.stopRecording() }
         }
         pttMonitor.start()
+        if !state.whisperModelPath.isEmpty {
+            Task { await WhisperServer.shared.start(modelPath: state.whisperModelPath) }
+        }
     }
 
     func stop() {
@@ -32,10 +35,12 @@ final class VoiceInputCoordinator {
         log.info("coordinator stop")
         pttMonitor.stop()
         service.cancelIfActive()
+        WhisperServer.shared.stop()
     }
 
     func syncSettings() {
         let state = AppState.shared
+        let prevModel = service.modelPath
         service.modelPath             = state.whisperModelPath
         service.fillerRemovalEnabled  = state.fillerRemovalEnabled
         service.fillerWords           = state.fillerWords
@@ -43,5 +48,8 @@ final class VoiceInputCoordinator {
         service.vocabulary             = state.voiceVocabulary
         pttMonitor.triggerKey = VoiceTriggerKey(rawValue: state.voiceTriggerKeyRaw) ?? .rightCommand
         log.debug("syncSettings: model=\(state.whisperModelPath.isEmpty ? "(none)" : "set") fillerRemoval=\(state.fillerRemovalEnabled) correction=\(state.correctionEnabled)")
+        if !state.whisperModelPath.isEmpty && state.whisperModelPath != prevModel {
+            Task { await WhisperServer.shared.start(modelPath: state.whisperModelPath) }
+        }
     }
 }
