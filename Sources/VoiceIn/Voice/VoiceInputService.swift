@@ -1,6 +1,11 @@
 import Foundation
 import AppKit
 import AVFoundation
+import ApplicationServices
+
+enum ContinuousModeState {
+    case inactive, active, stopping
+}
 
 @MainActor
 final class VoiceInputService: ObservableObject {
@@ -9,15 +14,27 @@ final class VoiceInputService: ObservableObject {
     @Published var pendingText: String? = nil
     @Published var audioLevel: Float = 0
     @Published var errorMessage: String? = nil
+    @Published var continuousModeState: ContinuousModeState = .inactive
+    private var pendingIsStreaming = false
+
+    func consumePendingStreaming() -> Bool {
+        let v = pendingIsStreaming
+        pendingIsStreaming = false
+        return v
+    }
 
     var modelPath: String = ""
+    var language: String = "ja"
     var fillerRemovalEnabled = true
     var fillerWords: [String] = []
     var correctionEnabled = true
     var vocabulary: [VocabularyEntry] = []
     var handsFreeEnabled = false
     var handsFreeSilenceTimeout: TimeInterval = 1.5
+    var replacementRulesEnabled = false
+    var replacementRules: [ReplacementRule] = []
 
+    private var axContext: String = ""
     private var silenceTicks = 0
     private var hasSpokeYet = false
     private static let handsFreeSilenceThreshold: Float = 0.15
@@ -72,7 +89,8 @@ final class VoiceInputService: ObservableObject {
             recordingStartTime = Date()
             silenceTicks = 0
             hasSpokeYet = false
-            log.debug("startRecording: OK")
+            axContext = Self.fetchAXContext()
+            log.debug("startRecording: OK axContext=\(axContext.count)chars")
             let timer = Timer(timeInterval: 0.15, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.updateAudioLevel() }
             }
@@ -105,21 +123,35 @@ final class VoiceInputService: ObservableObject {
         guard duration >= 0.5 else {
             log.debug("stopRecording: too short (<0.5s), skip")
             try? FileManager.default.removeItem(at: url)
+            rearmContinuousMode()
             return
         }
         let hasVoice = await Task.detached(priority: .userInitiated) { Self.hasVoiceContent(url: url) }.value
         guard hasVoice else {
             log.debug("stopRecording: no sustained voice detected, skip")
             try? FileManager.default.removeItem(at: url)
+            rearmContinuousMode()
             return
         }
 
         await transcribe(audioURL: url)
     }
 
+    func stopContinuousMode() async {
+        guard continuousModeState == .active else { return }
+        continuousModeState = .stopping
+        if isRecording {
+            await stopRecording()
+        } else if !isTranscribing {
+            continuousModeState = .inactive
+        }
+    }
+
     func cancelIfActive() {
         log.debug("cancelIfActive: recording=\(isRecording) transcribing=\(isTranscribing)")
         pendingText = nil
+        continuousModeState = .inactive
+        _ = consumePendingStreaming()
         if isRecording {
             levelTimer?.invalidate()
             levelTimer = nil
@@ -227,7 +259,7 @@ final class VoiceInputService: ObservableObject {
             rawOut = await transcribeCLI(audioURL: audioURL, prompt: prompt)
         }
 
-        log.info("transcribe: rawOut='\(rawOut)'")
+        log.info("transcribe: rawOut=\(rawOut.count)chars")
         guard isTranscribing else {
             log.debug("transcribe: cancelled mid-flight")
             try? FileManager.default.removeItem(at: audioURL)
@@ -236,19 +268,41 @@ final class VoiceInputService: ObservableObject {
 
         var filtered = filterNoise(rawOut)
         if fillerRemovalEnabled { filtered = filterFillers(filtered) }
+        if replacementRulesEnabled { filtered = applyReplacements(filtered) }
         if correctionEnabled { filtered = VoiceCorrectionService.shared.apply(filtered) }
         try? FileManager.default.removeItem(at: audioURL)
-        log.info("transcribe: filtered='\(filtered)'")
+        log.info("transcribe: filtered=\(filtered.count)chars")
 
-        guard !filtered.isEmpty else {
-            log.debug("transcribe: filtered empty, no pendingText set")
+        switch continuousModeState {
+        case .active:
+            if !filtered.isEmpty {
+                pendingIsStreaming = true
+                pendingText = appendSuffixIfNeeded(filtered, "、")
+            }
             isTranscribing = false
-            return
+            startRecording()
+        case .stopping:
+            if !filtered.isEmpty {
+                pendingIsStreaming = true
+                pendingText = appendSuffixIfNeeded(filtered, "。")
+            }
+            continuousModeState = .inactive
+            isTranscribing = false
+        case .inactive:
+            guard !filtered.isEmpty else {
+                log.debug("transcribe: filtered empty, no pendingText set")
+                isTranscribing = false
+                return
+            }
+            pendingText = filtered
+            isTranscribing = false
         }
-
-        pendingText = filtered
-        isTranscribing = false
     }
+
+    // Whisper の initial_prompt に渡す。先頭に句読点スタイルの例文を置くと
+    // モデルが続きを同じスタイルで書こうとするため句読点が出やすくなる。
+    private static let punctuationStylePrompt =
+        "はい、そうですね。確認しました、ありがとうございます。どうぞよろしくお願いします。それで、どうなりましたか？"
 
     private func buildPrompt() -> String {
         var tokens: [String] = correctionEnabled
@@ -258,15 +312,21 @@ final class VoiceInputService: ObservableObject {
         tokens += vocabulary.map { $0.promptToken }
         var seen = Set<String>()
         let unique = tokens.filter { !$0.isEmpty && seen.insert($0).inserted }
-        if !unique.isEmpty { log.debug("transcribe: prompt tokens=\(unique.joined(separator: ","))") }
-        return unique.joined(separator: ", ")
+        if !unique.isEmpty { log.debug("transcribe: prompt tokens=\(unique.count)") }
+        let vocab = unique.joined(separator: ", ")
+        let base = vocab.isEmpty
+            ? Self.punctuationStylePrompt
+            : "\(Self.punctuationStylePrompt) \(vocab)"
+        let ctx = axContext
+        axContext = ""
+        return ctx.isEmpty ? base : "\(ctx) \(base)"
     }
 
     private func transcribeCLI(audioURL: URL, prompt: String) async -> String {
         var args: [String] = [
             "-m", modelPath,
             "-f", audioURL.path,
-            "-l", "ja",
+            "-l", language,
             "--no-timestamps",
             "-nt",
             "-t", "8",
@@ -298,6 +358,32 @@ final class VoiceInputService: ObservableObject {
         return out
     }
 
+    private func rearmContinuousMode() {
+        switch continuousModeState {
+        case .active: startRecording()
+        case .stopping: continuousModeState = .inactive
+        case .inactive: break
+        }
+    }
+
+    private static let terminators = Set<Character>(["。", "、", "？", "！", ".", ",", "?", "!"])
+
+    private func appendSuffixIfNeeded(_ text: String, _ suffix: String) -> String {
+        guard let last = text.last, !Self.terminators.contains(last) else { return text }
+        return text + suffix
+    }
+
+    private func applyReplacements(_ text: String) -> String {
+        replacementRules.filter { $0.isEnabled }.reduce(text) { acc, rule in
+            guard !rule.pattern.isEmpty else { return acc }
+            if rule.isRegex {
+                return (try? acc.replacingOccurrences(of: rule.pattern, with: rule.replacement, options: .regularExpression)) ?? acc
+            } else {
+                return acc.replacingOccurrences(of: rule.pattern, with: rule.replacement)
+            }
+        }
+    }
+
     private func filterFillers(_ text: String) -> String {
         var result = text
         for word in fillerWords { result = result.replacingOccurrences(of: word, with: "") }
@@ -311,6 +397,36 @@ final class VoiceInputService: ObservableObject {
         var cleaned = text.replacingOccurrences(of: "\\([^)]+\\)", with: "", options: .regularExpression)
         cleaned = cleaned.replacingOccurrences(of: "\\[[^\\]]+\\]", with: "", options: .regularExpression)
         return cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    nonisolated private static func fetchAXContext() -> String {
+        guard AXIsProcessTrusted() else { return "" }
+        let systemWide = AXUIElementCreateSystemWide()
+        var focusedRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(systemWide, kAXFocusedUIElementAttribute as CFString, &focusedRef) == .success,
+              let focused = focusedRef, CFGetTypeID(focused) == AXUIElementGetTypeID() else { return "" }
+        let element = focused as! AXUIElement
+
+        var valueRef: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &valueRef) == .success,
+              let text = valueRef as? String, !text.isEmpty else { return "" }
+
+        var rangeRef: CFTypeRef?
+        let cursorPos: Int
+        if AXUIElementCopyAttributeValue(element, kAXSelectedTextRangeAttribute as CFString, &rangeRef) == .success,
+           let rv = rangeRef, CFGetTypeID(rv) == AXValueGetTypeID() {
+            var cfRange = CFRange()
+            AXValueGetValue(rv as! AXValue, .cfRange, &cfRange)
+            cursorPos = min(cfRange.location, text.count)
+        } else {
+            cursorPos = text.count
+        }
+
+        guard cursorPos > 0 else { return "" }
+        let chars = Array(text.unicodeScalars)
+        let start = max(0, min(cursorPos, chars.count) - 150)
+        let end = min(cursorPos, chars.count)
+        return String(String.UnicodeScalarView(chars[start..<end]))
     }
 
     private func findWhisperBinary() -> String {

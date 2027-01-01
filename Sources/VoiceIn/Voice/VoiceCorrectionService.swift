@@ -33,7 +33,7 @@ final class VoiceCorrectionService: ObservableObject {
         let result = corrections.reduce(text) {
             $0.replacingOccurrences(of: $1.original, with: $1.corrected)
         }
-        if result != text { log.debug("correction apply: '\(text)' → '\(result)'") }
+        if result != text { log.debug("correction apply: \(text.count)chars → \(result.count)chars") }
         return result
     }
 
@@ -45,10 +45,10 @@ final class VoiceCorrectionService: ObservableObject {
         if let idx = corrections.firstIndex(where: { $0.original == orig }) {
             corrections[idx].corrected = corr
             corrections[idx].count += 1
-            log.info("correction update: '\(orig)' → '\(corr)' count=\(corrections[idx].count)")
+            log.info("correction update: count=\(corrections[idx].count)")
         } else {
             corrections.append(Correction(original: orig, corrected: corr, count: 1))
-            log.info("correction new: '\(orig)' → '\(corr)' total=\(corrections.count)")
+            log.info("correction new: total=\(corrections.count)")
             if corrections.count > Self.maxCount {
                 corrections.removeFirst(corrections.count - Self.maxCount)
             }
@@ -57,7 +57,7 @@ final class VoiceCorrectionService: ObservableObject {
     }
 
     func delete(original: String) {
-        log.info("correction delete: '\(original)'")
+        log.info("correction delete")
         corrections.removeAll { $0.original == original }
         persist()
     }

@@ -10,6 +10,7 @@ final class VoiceOverlayDisplayState: ObservableObject {
     @Published var errorMessage: String? = nil
     @Published var pendingText: String? = nil
     @Published var editingText: String = ""
+    @Published var continuousActive = false
 }
 
 @MainActor
@@ -74,7 +75,8 @@ final class VoiceOverlayWindowController {
             .sink { [weak self] text in
                 guard let self else { return }
                 if let text {
-                    if AppState.shared.voiceInstantInsertEnabled {
+                    let isStreaming = self.service?.consumePendingStreaming() ?? false
+                    if AppState.shared.voiceInstantInsertEnabled || isStreaming {
                         self.service?.pendingText = nil
                         stopKeyMonitor()
                         hideIndicatorImmediate()
@@ -93,12 +95,20 @@ final class VoiceOverlayWindowController {
                 }
             }
             .store(in: &cancellables)
+
+        service.$continuousModeState
+            .receive(on: RunLoop.main)
+            .sink { [weak self] state in
+                self?.displayState.continuousActive = (state != .inactive)
+            }
+            .store(in: &cancellables)
+
     }
 
     // MARK: - Confirm actions
 
     func confirmAndInsert(edited: String) {
-        AppLog.voice.debug("[confirmAndInsert] edited='\(edited)'")
+        AppLog.voice.debug("[confirmAndInsert] edited=\(edited.count)chars")
         let original = displayState.pendingText ?? ""
         if AppState.shared.correctionEnabled, !edited.isEmpty, edited != original {
             VoiceCorrectionService.shared.save(original: original, corrected: edited)
@@ -332,7 +342,8 @@ private struct IndicatorHost: View {
             isRecording: state.isRecording,
             isTranscribing: state.isTranscribing,
             audioLevel: state.audioLevel,
-            errorMessage: state.errorMessage
+            errorMessage: state.errorMessage,
+            continuousActive: state.continuousActive
         )
         .onTapGesture(count: 2) { onCancel() }
     }
@@ -357,7 +368,7 @@ private struct ConfirmHost: View {
 
 private func insertText(_ text: String) {
     let trusted = AXIsProcessTrusted()
-    AppLog.voice.debug("[insertText] AXTrusted=\(trusted) text='\(text.prefix(50))'")
+    AppLog.voice.debug("[insertText] AXTrusted=\(trusted) text=\(text.count)chars")
 
     let pb = NSPasteboard.general
     var saved: [(NSPasteboard.PasteboardType, Data)] = []
@@ -369,6 +380,7 @@ private func insertText(_ text: String) {
 
     guard trusted else {
         AppLog.voice.debug("[insertText] NOT trusted — clipboard only")
+        promptAccessibility()
         return
     }
 

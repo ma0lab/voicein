@@ -7,6 +7,15 @@ func promptAccessibility() {
     AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
 }
 
+/// 許可リストへの自動追加（プロンプト）・システム設定・Finder表示をまとめて行う
+func openAccessibilitySetup() {
+    promptAccessibility()
+    NSWorkspace.shared.open(
+        URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
+    )
+    NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
+}
+
 @main
 struct VoiceApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
@@ -53,6 +62,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         log.info("VoiceIn launched")
         requestAccessibilityIfNeeded()
+        // Window シーンは起動時に自動表示されるため、メニューバー常駐に合わせて閉じる
+        DispatchQueue.main.async {
+            NSApp.windows
+                .filter { !($0 is NSPanel) && $0.canBecomeMain }
+                .forEach { $0.close() }
+        }
         if AppState.shared.voiceInputEnabled {
             VoiceInputCoordinator.shared.start()
         }

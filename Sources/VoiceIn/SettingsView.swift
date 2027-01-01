@@ -117,6 +117,9 @@ struct SettingsView: View {
     private let axTimer = Timer.publish(every: 1.5, on: .main, in: .common).autoconnect()
     @State private var showingAddProfile = false
     @State private var editingProfile: AppVocabularyProfile? = nil
+    @State private var newRulePattern = ""
+    @State private var newRuleReplacement = ""
+    @State private var newRuleIsRegex = false
 
     var body: some View {
         TabView {
@@ -126,10 +129,13 @@ struct SettingsView: View {
             vocabularyTab
                 .tabItem { Label("語彙", systemImage: "text.book.closed") }
 
+            replacementTab
+                .tabItem { Label("変換", systemImage: "arrow.left.arrow.right") }
+
             historyTab
                 .tabItem { Label("履歴", systemImage: "clock") }
         }
-        .frame(width: 480, height: 440)
+        .frame(width: 480, height: 500)
         .padding()
         .onAppear { isAXTrusted = AXIsProcessTrusted() }
         .onReceive(axTimer) { _ in isAXTrusted = AXIsProcessTrusted() }
@@ -158,9 +164,7 @@ struct SettingsView: View {
                     .controlSize(.small)
 
                     Button {
-                        NSWorkspace.shared.open(
-                            URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
-                        )
+                        openAccessibilitySetup()
                     } label: {
                         Label("システム設定を開く", systemImage: "gear")
                     }
@@ -212,6 +216,20 @@ struct SettingsView: View {
             }
 
             Section("入力設定") {
+                Picker("言語", selection: Binding(
+                    get: { state.whisperLanguage },
+                    set: { state.setWhisperLanguage($0) }
+                )) {
+                    Text("日本語").tag("ja")
+                    Text("English").tag("en")
+                    Text("中文").tag("zh")
+                    Text("한국어").tag("ko")
+                    Text("Français").tag("fr")
+                    Text("Deutsch").tag("de")
+                    Text("Español").tag("es")
+                    Text("自動検出").tag("auto")
+                }
+
                 Picker("トリガーキー", selection: Binding(
                     get: { VoiceTriggerKey(rawValue: state.voiceTriggerKeyRaw) ?? .rightCommand },
                     set: { state.setVoiceTriggerKey($0) }
@@ -252,6 +270,11 @@ struct SettingsView: View {
                 Toggle("即時挿入（確認パネルをスキップ）", isOn: Binding(
                     get: { state.voiceInstantInsertEnabled },
                     set: { state.setVoiceInstantInsertEnabled($0) }
+                ))
+
+                Toggle("連続転写モード", isOn: Binding(
+                    get: { state.continuousModeEnabled },
+                    set: { state.setContinuousModeEnabled($0) }
                 ))
             }
 
@@ -444,6 +467,80 @@ struct SettingsView: View {
                 }
             }
         }
+    }
+
+    // MARK: - 変換タブ
+
+    private var replacementTab: some View {
+        Form {
+            Section {
+                Toggle("変換ルールを有効化", isOn: Binding(
+                    get: { state.replacementRulesEnabled },
+                    set: { state.setReplacementRulesEnabled($0) }
+                ))
+            } footer: {
+                Text("転写後のテキストにパターンを適用して置換します")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            if state.replacementRulesEnabled {
+                Section("ルール") {
+                    ForEach(state.replacementRules) { rule in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 4) {
+                                    Text(rule.pattern)
+                                        .lineLimit(1)
+                                    if rule.isRegex {
+                                        Text("正規表現")
+                                            .font(.caption2)
+                                            .padding(.horizontal, 4)
+                                            .padding(.vertical, 1)
+                                            .background(.blue.opacity(0.2), in: RoundedRectangle(cornerRadius: 3))
+                                    }
+                                }
+                                Text("→ \(rule.replacement)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                        }
+                        .opacity(rule.isEnabled ? 1 : 0.4)
+                    }
+                    .onDelete { indexSet in
+                        var rules = state.replacementRules
+                        rules.remove(atOffsets: indexSet)
+                        state.setReplacementRules(rules)
+                    }
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            TextField("パターン", text: $newRulePattern)
+                            TextField("置換後", text: $newRuleReplacement)
+                        }
+                        HStack {
+                            Toggle("正規表現", isOn: $newRuleIsRegex)
+                                .toggleStyle(.checkbox)
+                            Spacer()
+                            Button("追加") {
+                                guard !newRulePattern.isEmpty else { return }
+                                var rules = state.replacementRules
+                                rules.append(ReplacementRule(
+                                    pattern: newRulePattern,
+                                    replacement: newRuleReplacement,
+                                    isRegex: newRuleIsRegex
+                                ))
+                                state.setReplacementRules(rules)
+                                newRulePattern = ""; newRuleReplacement = ""; newRuleIsRegex = false
+                            }
+                            .disabled(newRulePattern.isEmpty)
+                        }
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
     }
 
     // MARK: - 履歴タブ

@@ -7,6 +7,7 @@ struct VoiceIndicatorView: View {
     let isTranscribing: Bool
     let audioLevel: Float
     var errorMessage: String? = nil
+    var continuousActive: Bool = false
 
     @State private var dotScale: CGFloat = 1
     @State private var bounce: [CGFloat] = [0, 0, 0]
@@ -44,11 +45,22 @@ struct VoiceIndicatorView: View {
             }
             .onAppear { dotScale = 1.6 }
 
-            waveformBars
+            if continuousActive {
+                continuousLabel
+            } else {
+                waveformBars
+            }
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 14)
         .background(pill)
+    }
+
+    private var continuousLabel: some View {
+        Text("連続録音中")
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(.white.opacity(0.85))
+            .frame(minWidth: 70, alignment: .leading)
     }
 
     // MARK: - Transcribing pill
