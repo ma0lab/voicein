@@ -14,16 +14,18 @@ final class WhisperServer {
     private let log = AppLog.voice
     private(set) var isReady = false
     private var currentModelPath = ""
+    private(set) var currentLanguage = ""
 
     private init() {}
 
     // MARK: - Lifecycle
 
-    func start(modelPath: String) async {
+    func start(modelPath: String, language: String = "ja") async {
         guard !modelPath.isEmpty else { return }
-        if process != nil && currentModelPath == modelPath { return }
+        if process != nil && currentModelPath == modelPath && currentLanguage == language { return }
         stop()
         currentModelPath = modelPath
+        currentLanguage = language
         isReady = false
 
         let binary = findBinary()
@@ -36,7 +38,7 @@ final class WhisperServer {
         p.executableURL = URL(fileURLWithPath: binary)
         p.arguments = [
             "-m", modelPath,
-            "-l", "ja",
+            "-l", language,
             "-t", "8",
             "--port", "\(Self.port)",
             "--host", "127.0.0.1",
@@ -61,6 +63,7 @@ final class WhisperServer {
         process = nil
         isReady = false
         currentModelPath = ""
+        currentLanguage = ""
         log.info("whisper-server stopped")
     }
 
@@ -90,7 +93,7 @@ final class WhisperServer {
         // language
         append("--\(boundary)\r\n")
         append("Content-Disposition: form-data; name=\"language\"\r\n\r\n")
-        append("ja\r\n")
+        append("\(currentLanguage.isEmpty ? "ja" : currentLanguage)\r\n")
 
         // response format
         append("--\(boundary)\r\n")

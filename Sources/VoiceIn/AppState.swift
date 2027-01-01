@@ -16,6 +16,10 @@ final class AppState: ObservableObject {
     @Published var handsFreeSilenceTimeout: Double
     @Published var voiceInstantInsertEnabled: Bool
     @Published var appVocabularyProfiles: [AppVocabularyProfile]
+    @Published var whisperLanguage: String
+    @Published var replacementRulesEnabled: Bool
+    @Published var replacementRules: [ReplacementRule]
+    @Published var continuousModeEnabled: Bool
     @Published private(set) var voiceHistory: [String] = []
 
     private enum Keys {
@@ -30,11 +34,26 @@ final class AppState: ObservableObject {
         static let handsFreeSilenceTimeout   = "handsFreeSilenceTimeout"
         static let voiceInstantInsertEnabled = "voiceInstantInsertEnabled"
         static let appVocabularyProfiles     = "appVocabularyProfiles"
+        static let whisperLanguage           = "whisperLanguage"
+        static let replacementRulesEnabled   = "replacementRulesEnabled"
+        static let replacementRules          = "replacementRules"
+        static let continuousModeEnabled     = "continuousModeEnabled"
     }
 
     static let defaultFillerWords = [
         "あー","あーあー","えー","えーと","えっと","うー","うーん","んー",
         "まあ","そのー","なんか","なんかー",
+    ]
+
+    static let defaultVocabulary: [VocabularyEntry] = [
+        VocabularyEntry(word: "句読点",       reading: "くとうてん"),
+        VocabularyEntry(word: "カタカナ",     reading: "かたかな"),
+        VocabularyEntry(word: "ひらがな",     reading: "ひらがな"),
+        VocabularyEntry(word: "漢字",         reading: "かんじ"),
+        VocabularyEntry(word: "改行",         reading: "かいぎょう"),
+        VocabularyEntry(word: "文字起こし",   reading: "もじおこし"),
+        VocabularyEntry(word: "スクリーンショット", reading: ""),
+        VocabularyEntry(word: "クリップボード",    reading: ""),
     ]
 
     private init() {
@@ -53,10 +72,11 @@ final class AppState: ObservableObject {
         }
 
         if let data = UserDefaults.standard.data(forKey: Keys.voiceVocabulary),
-           let entries = try? JSONDecoder().decode([VocabularyEntry].self, from: data) {
+           let entries = try? JSONDecoder().decode([VocabularyEntry].self, from: data),
+           !entries.isEmpty {
             self.voiceVocabulary = entries
         } else {
-            self.voiceVocabulary = []
+            self.voiceVocabulary = AppState.defaultVocabulary
         }
 
         self.voiceHandsFreeEnabled     = UserDefaults.standard.object(forKey: Keys.voiceHandsFreeEnabled) as? Bool ?? false
@@ -68,6 +88,17 @@ final class AppState: ObservableObject {
             self.appVocabularyProfiles = profiles
         } else {
             self.appVocabularyProfiles = []
+        }
+
+        self.whisperLanguage         = UserDefaults.standard.string(forKey: Keys.whisperLanguage) ?? "ja"
+        self.replacementRulesEnabled = UserDefaults.standard.object(forKey: Keys.replacementRulesEnabled) as? Bool ?? false
+        self.continuousModeEnabled   = UserDefaults.standard.object(forKey: Keys.continuousModeEnabled) as? Bool ?? false
+
+        if let data = UserDefaults.standard.data(forKey: Keys.replacementRules),
+           let rules = try? JSONDecoder().decode([ReplacementRule].self, from: data) {
+            self.replacementRules = rules
+        } else {
+            self.replacementRules = []
         }
     }
 
@@ -151,6 +182,32 @@ final class AppState: ObservableObject {
         if let data = try? JSONEncoder().encode(profiles) {
             UserDefaults.standard.set(data, forKey: Keys.appVocabularyProfiles)
         }
+        VoiceInputCoordinator.shared.syncSettings()
+    }
+
+    func setWhisperLanguage(_ value: String) {
+        whisperLanguage = value
+        UserDefaults.standard.set(value, forKey: Keys.whisperLanguage)
+        VoiceInputCoordinator.shared.syncSettings()
+    }
+
+    func setReplacementRulesEnabled(_ value: Bool) {
+        replacementRulesEnabled = value
+        UserDefaults.standard.set(value, forKey: Keys.replacementRulesEnabled)
+        VoiceInputCoordinator.shared.syncSettings()
+    }
+
+    func setReplacementRules(_ rules: [ReplacementRule]) {
+        replacementRules = rules
+        if let data = try? JSONEncoder().encode(rules) {
+            UserDefaults.standard.set(data, forKey: Keys.replacementRules)
+        }
+        VoiceInputCoordinator.shared.syncSettings()
+    }
+
+    func setContinuousModeEnabled(_ value: Bool) {
+        continuousModeEnabled = value
+        UserDefaults.standard.set(value, forKey: Keys.continuousModeEnabled)
         VoiceInputCoordinator.shared.syncSettings()
     }
 }
